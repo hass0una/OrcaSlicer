@@ -1520,6 +1520,7 @@ bool PrintObject::invalidate_state_by_config_options(
             // Brim is printed below supports, support invalidates brim and skirt.
             steps.emplace_back(posSupportMaterial);
             if (opt_key == "brim_type" || opt_key == "brim_width") {
+                steps.emplace_back(posSupportSpotsSearch);
                 // Regenerate the walls when the brim starts or stops putting the first layer's outer walls first.
                 auto outer_walls_first = [](const ConfigOptionResolver &config) {
                     return brim_puts_outer_walls_first(config.option<ConfigOptionEnum<BrimType>>("brim_type")->value,
@@ -1938,12 +1939,12 @@ bool PrintObject::invalidate_step(PrintObjectStep step)
 
     // propagate to dependent steps
     if (step == posPerimeters) {
-		invalidated |= this->invalidate_steps({ posPrepareInfill, posInfill, posIroning, posContouring, posSimplifyPath, posSimplifyInfill });
+		invalidated |= this->invalidate_steps({ posPrepareInfill, posInfill, posIroning, posContouring, posSupportSpotsSearch, posSimplifyPath, posSimplifyInfill });
         invalidated |= m_print->invalidate_steps({ psSkirtBrim });
     } else if (step == posPrepareInfill) {
-        invalidated |= this->invalidate_steps({ posInfill, posIroning, posContouring, posSimplifyPath, posSimplifyInfill });
+        invalidated |= this->invalidate_steps({ posInfill, posIroning, posContouring, posSupportSpotsSearch, posSimplifyPath, posSimplifyInfill });
     } else if (step == posInfill) {
-        invalidated |= this->invalidate_steps({ posIroning, posContouring, posSimplifyInfill });
+        invalidated |= this->invalidate_steps({ posIroning, posContouring, posSupportSpotsSearch, posSimplifyInfill });
         invalidated |= m_print->invalidate_steps({ psSkirtBrim });
     } else if (step == posSlice) {
         // posSimplifySupportPath is listed with posSupportMaterial: invalidate_steps() does not
@@ -1953,7 +1954,7 @@ bool PrintObject::invalidate_step(PrintObjectStep step)
 		// starts over empty: without it here the step stayed done and the lift logic in
 		// GCode::needs_retraction() had no overhangs to test against until something else
 		// invalidated it.
-		invalidated |= this->invalidate_steps({ posPerimeters, posPrepareInfill, posInfill, posIroning, posContouring, posSupportMaterial, posSimplifyPath, posSimplifyInfill, posSimplifySupportPath, posDetectOverhangsForLift });
+		invalidated |= this->invalidate_steps({ posPerimeters, posPrepareInfill, posInfill, posIroning, posContouring, posSupportSpotsSearch, posSupportMaterial, posSimplifyPath, posSimplifyInfill, posSimplifySupportPath, posDetectOverhangsForLift });
         invalidated |= m_print->invalidate_steps({ psSkirtBrim });
         m_slicing_params.valid = false;
         // The exact belt_floor_z_shift is recomputed when slice() runs again.
@@ -1971,6 +1972,11 @@ bool PrintObject::invalidate_step(PrintObjectStep step)
     // Wipe tower depends on the ordering of extruders, which in turn depends on everything.
     // It also decides about what the flush_into_infill / wipe_into_object / flush_into_support features will do,
     // and that too depends on many of the settings.
+    if (m_shared_regions != nullptr &&
+        (step == posSupportSpotsSearch || step == posSlice || step == posPerimeters || step == posPrepareInfill || step == posInfill)) {
+        m_shared_regions->generated_support_points.reset();
+    }
+
     invalidated |= m_print->invalidate_step(psWipeTower);
     // Invalidate G-code export in any case.
     invalidated |= m_print->invalidate_step(psGCodeExport);
@@ -1982,6 +1988,8 @@ bool PrintObject::invalidate_all_steps()
 	// First call the "invalidate" functions, which may cancel background processing.
     const bool inherited_invalidated = Inherited::invalidate_all_steps();
     const bool print_invalidated     = m_print->invalidate_all_steps();
+    if (m_shared_regions != nullptr)
+        m_shared_regions->generated_support_points.reset();
     bool result = inherited_invalidated || print_invalidated;
 	// Then reset some of the depending values.
 	m_slicing_params.valid = false;
@@ -4632,6 +4640,44 @@ void PrintObject::generate_support_preview()
     this->generate_support_material();
     boost::posix_time::ptime ts3 = boost::posix_time::microsec_clock::local_time();
     profiler.duration2 = (ts3 - ts2).total_milliseconds();
+}
+
+void PrintObject::generate_support_spots()
+{
+    this->slice();
+    this->make_perimeters();
+    this->prepare_infill();
+    this->infill();
+
+    if (this->set_started(posSupportSpotsSearch)) {
+        BOOST_LOG_TRIVIAL(debug) << "Searching support spots - start";
+        m_print->set_status(65, L("Searching support spots"));
+        if (this->m_shared_regions != nullptr && !this->m_shared_regions->generated_support_points.has_value()) {
+            PrintTryCancel cancel_func = m_print->make_try_cancel();
+            float          max_accel   = 0.0f;
+            if (!this->config().outer_wall_acceleration.empty() && !this->config().outer_wall_acceleration.is_nil(0))
+                max_accel = float(this->config().outer_wall_acceleration.get_at(0));
+            else if (!this->config().default_acceleration.empty() && !this->config().default_acceleration.is_nil(0))
+                max_accel = float(this->config().default_acceleration.get_at(0));
+
+            SupportSpotsGenerator::Params params{
+                this->print()->m_config.filament_type.values,
+                this->config().raft_layers.getInt(),
+                this->config().brim_type.value,
+                float(this->config().brim_width.getFloat()),
+                max_accel
+            };
+            auto [supp_points, partial_objects] = SupportSpotsGenerator::full_search(this, cancel_func, params);
+            Transform3d po_transform            = this->trafo_sliced();
+            if (this->layer_count() > 0) {
+                po_transform = Geometry::translation_transform(Vec3d{0, 0, this->layers().front()->bottom_z()}) * po_transform;
+            }
+            this->m_shared_regions->generated_support_points = {po_transform, std::move(supp_points), std::move(partial_objects)};
+            m_print->throw_if_canceled();
+        }
+        BOOST_LOG_TRIVIAL(debug) << "Searching support spots - end";
+        this->set_done(posSupportSpotsSearch);
+    }
 }
 
 double PrintObject::print_z_max() const

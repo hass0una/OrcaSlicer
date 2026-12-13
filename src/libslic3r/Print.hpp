@@ -32,6 +32,7 @@
 #include "BeltTransform.hpp"
 #include "ObjectID.hpp"
 #include "TriangleSelector.hpp"
+#include "Support/SupportSpotsGenerator.hpp"
 #include "libslic3r.h"
 
 #include <Eigen/Geometry>
@@ -122,7 +123,7 @@ enum PrintStep {
 
 enum PrintObjectStep {
     posSlice, posPerimeters,posEstimateCurledExtrusions, posPrepareInfill,
-    posInfill, posIroning, posContouring, posSupportMaterial, posSimplifyPath, posSimplifySupportPath,
+    posInfill, posIroning, posContouring, posSupportSpotsSearch, posSupportMaterial, posSimplifyPath, posSimplifySupportPath,
     // BBS
     posDetectOverhangsForLift,
     posSimplifyWall, posSimplifyInfill,
@@ -334,6 +335,12 @@ public:
         }
     };
 
+    struct GeneratedSupportPoints {
+        Transform3d                          object_transform; // for frontend object mapping
+        SupportSpotsGenerator::SupportPoints support_points;
+        SupportSpotsGenerator::PartialObjects partial_objects;
+    };
+
     std::vector<std::unique_ptr<PrintRegion>>   all_regions;
     std::vector<LayerRangeRegions>              layer_ranges;
     // Transformation of this ModelObject into one of the associated PrintObjects (all PrintObjects derived from a single modelObject differ by a Z rotation only).
@@ -345,6 +352,7 @@ public:
     // Print::apply compares it against the current one to detect a change that PrintRegionConfig
     // alone would not reveal, and regenerates the regions when it differs.
     std::vector<bool>                           last_slot_per_part_enabled;
+    std::optional<GeneratedSupportPoints>       generated_support_points;
 
     void ref_cnt_inc() { ++ m_ref_cnt; }
     void ref_cnt_dec() { if (-- m_ref_cnt == 0) delete this; }
@@ -352,6 +360,7 @@ public:
         all_regions.clear();
         layer_ranges.clear();
         cached_volume_ids.clear();
+        generated_support_points.reset();
     }
 
 private:
@@ -415,6 +424,7 @@ public:
 
     // BBS
     void generate_support_preview();
+    void generate_support_spots();
     const std::vector<VolumeSlices>& firstLayerObjSlice() const { return firstLayerObjSliceByVolume; }
     std::vector<VolumeSlices>& firstLayerObjSliceMod() { return firstLayerObjSliceByVolume; }
     const std::vector<groupedVolumeSlices>& firstLayerObjGroups() const { return firstLayerObjSliceByGroups; }
