@@ -14,16 +14,16 @@
 #include <utility>
 #include <vector>
 
-#include "ExPolygon.hpp"
-#include "Layer.hpp"
-#include "Line.hpp"
-#include "MaterialType.hpp"
-#include "Point.hpp"
-#include "Polygon.hpp"
-#include "Polyline.hpp"
-#include "PrintBase.hpp"
-#include "PrintConfig.hpp"
-#include "libslic3r.h"
+#include "../ExPolygon.hpp"
+#include "../Layer.hpp"
+#include "../Line.hpp"
+#include "../MaterialType.hpp"
+#include "../Point.hpp"
+#include "../Polygon.hpp"
+#include "../Polyline.hpp"
+#include "../PrintBase.hpp"
+#include "../PrintConfig.hpp"
+#include "../libslic3r.h"
 
 namespace Slic3r {
 class ExtrusionEntity;
