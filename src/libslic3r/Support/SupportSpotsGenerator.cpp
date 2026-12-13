@@ -1217,7 +1217,7 @@ void reckon_global_supports(const tbb::concurrent_vector<ExtrusionLine> &externa
 
 std::tuple<SupportPoints, PartialObjects> check_stability(const PrintObject            *po,
                                                           const PrecomputedLayerSlices &precomputed_slices_connections,
-                                                          const PrintTryCancel         &cancel_func,
+                                                          PrintTryCancel                cancel_func,
                                                           const Params                 &params)
 {
     SupportPoints     supp_points{};
@@ -1353,7 +1353,7 @@ Polygons get_brim(const ExPolygon &slice_polygon, const BrimType brim_type, cons
     return to_polygons(brim);
 }
 
-std::tuple<SupportPoints, PartialObjects> full_search(const PrintObject *po, const PrintTryCancel &cancel_func, const Params &params)
+std::tuple<SupportPoints, PartialObjects> full_search(const PrintObject *po, PrintTryCancel cancel_func, const Params &params)
 {
     if (po == nullptr || po->layer_count() == 0)
         return {{}, {}};

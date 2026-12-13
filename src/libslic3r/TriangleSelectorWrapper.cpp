@@ -12,6 +12,7 @@
 #include "AABBTreeIndirect.hpp"
 #include "TriangleMesh.hpp"
 #include "TriangleSelector.hpp"
+#include "libslic3r.h"
 
 namespace Slic3r {
 
