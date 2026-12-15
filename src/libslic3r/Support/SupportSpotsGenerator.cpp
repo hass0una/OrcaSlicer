@@ -23,31 +23,31 @@
 #include <utility>
 #include <vector>
 
-#include "AABBTreeLines.hpp"
-#include "BoundingBox.hpp"
-#include "ClipperUtils.hpp"
-#include "ExPolygon.hpp"
-#include "ExtrusionEntity.hpp"
-#include "ExtrusionEntityCollection.hpp"
-#include "Flow.hpp"
-#include "GCode/ExtrusionProcessor.hpp"
-#include "KDTreeIndirect.hpp"
-#include "Layer.hpp"
-#include "Line.hpp"
-#include "Point.hpp"
-#include "Polygon.hpp"
-#include "PrincipalComponents2D.hpp"
-#include "Print.hpp"
-#include "PrintBase.hpp"
-#include "PrintConfig.hpp"
-#include "libslic3r.h"
+#include "../AABBTreeLines.hpp"
+#include "../BoundingBox.hpp"
+#include "../ClipperUtils.hpp"
+#include "../ExPolygon.hpp"
+#include "../ExtrusionEntity.hpp"
+#include "../ExtrusionEntityCollection.hpp"
+#include "../Flow.hpp"
+#include "../GCode/ExtrusionProcessor.hpp"
+#include "../KDTreeIndirect.hpp"
+#include "../Layer.hpp"
+#include "../Line.hpp"
+#include "../Point.hpp"
+#include "../Polygon.hpp"
+#include "../PrincipalComponents2D.hpp"
+#include "../Print.hpp"
+#include "../PrintBase.hpp"
+#include "../PrintConfig.hpp"
+#include "../libslic3r.h"
 
 // #define DETAILED_DEBUG_LOGS
 // #define DEBUG_FILES
 
 #ifdef DEBUG_FILES
 #include <boost/nowide/cstdio.hpp>
-#include "Color.hpp"
+#include "../Color.hpp"
 constexpr bool debug_files = true;
 #else
 constexpr bool debug_files = false;
@@ -492,30 +492,35 @@ float get_flow_width(const LayerRegion *region, ExtrusionRole role)
 }
 
 float estimate_curled_up_height(
-    float distance, float curvature, float layer_height, float flow_width, float prev_line_curled_height, const Params &params)
+    float distance, float curvature, float layer_height, float flow_width, float prev_line_curled_height, Params params)
 {
-    float curled_up_height = 0.0f;
-    if (std::fabs(distance) < 3.0f * flow_width) {
+    float curled_up_height = 0;
+    if (fabs(distance) < 3.0 * flow_width) {
         curled_up_height = std::max(prev_line_curled_height - layer_height * 0.75f, 0.0f);
     }
 
     if (distance > params.malformation_distance_factors.first * flow_width &&
         distance < params.malformation_distance_factors.second * flow_width) {
-        // Imagine the extrusion profile: the anchored section is glued to the previous layer,
-        // and the rest is the curling section.
+        // imagine the extrusion profile. The part that has been glued (melted) with the previous layer will be called anchored section
+        // and the rest will be called curling section
+        // float anchored_section = flow_width - point.distance;
         float curling_section = distance;
 
-        // After extruding, the floating part shrinks back toward a rounded profile.
+        // after extruding, the curling (floating) part of the extrusion starts to shrink back to the rounded shape of the nozzle
+        // The anchored part not, because the melted material holds to the previous layer well.
+        // We can assume for simplicity perfect equalization of layer height and raising part width, from which:
         float swelling_radius = (layer_height + curling_section) / 2.0f;
         curled_up_height += std::max(0.f, (swelling_radius - layer_height) / 2.0f);
 
-        // On convex turns, higher tension on the floating outer edge causes additional upward curl.
-        if (curvature > 0.01f) {
-            float radius    = 1.0f / curvature;
-            float curling_t = std::sqrt(radius / 100.0f);
+        // On convex turns, there is larger tension on the floating edge of the extrusion then on the middle section.
+        // The tension is caused by the shrinking tendency of the filament, and on outer edge of convex trun, the expansion is greater and
+        // thus shrinking force is greater. This tension will cause the curling section to curle up
+        if (curvature > 0.01) {
+            float radius    = (1.0 / curvature);
+            float curling_t = sqrt(radius / 100);
             float b         = curling_t * flow_width;
             float a         = curling_section;
-            float c         = std::sqrt(std::max(0.0f, a * a - b * b));
+            float c         = sqrt(std::max(0.0f, a * a - b * b));
 
             curled_up_height += c;
         }

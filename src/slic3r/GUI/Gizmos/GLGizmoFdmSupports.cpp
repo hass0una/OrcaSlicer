@@ -1002,8 +1002,7 @@ void GLGizmoFdmSupports::auto_generate()
 
     if (mo->is_fdm_support_painted()) {
         MessageDialog dlg(wxGetApp().plater(),
-                          _L("Automatic painting will erase all currently painted areas.") + "\n\n" +
-                          _L("Are you sure you want to do it?") + "\n",
+                          _L("Automatic painting will erase all currently painted areas.\n\nAre you sure you want to do it?"),
                           _L("Warning"), wxICON_WARNING | wxYES | wxNO);
         if (dlg.ShowModal() != wxID_YES)
             return;
@@ -1152,7 +1151,7 @@ void GLGizmoFdmSupports::apply_autopaint_result(uint64_t request_id,
 
     if (!error_message.empty()) {
         MessageDialog dlg(wxGetApp().plater(),
-                          _L("Automatic painting failed.") + "\n" + from_u8(error_message),
+                          format_wxstr(_L("Automatic painting failed.\n%1%"), from_u8(error_message)),
                           _L("Warning"), wxOK);
         dlg.ShowModal();
         m_parent.set_as_dirty();
