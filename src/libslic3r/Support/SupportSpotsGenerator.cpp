@@ -194,10 +194,10 @@ Integrals::Integrals(const Polylines &polylines, const std::vector<float> &width
 
             Vec2f line_a = unscaled(line.a).cast<float>();
             Vec2f line_b = unscaled(line.b).cast<float>();
-            Point a      = Point::new_scale(line_a + normal * (width * 0.5f));
-            Point b      = Point::new_scale(line_b + normal * (width * 0.5f));
-            Point c      = Point::new_scale(line_b - normal * (width * 0.5f));
-            Point d      = Point::new_scale(line_a - normal * (width * 0.5f));
+            Point a      = Point::new_scale(Vec2f(line_a + normal * (width * 0.5f)));
+            Point b      = Point::new_scale(Vec2f(line_b + normal * (width * 0.5f)));
+            Point c      = Point::new_scale(Vec2f(line_b - normal * (width * 0.5f)));
+            Point d      = Point::new_scale(Vec2f(line_a - normal * (width * 0.5f)));
 
             const Polygon rectangle({a, b, c, d});
             Integrals     integrals{rectangle};
