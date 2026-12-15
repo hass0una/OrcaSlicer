@@ -12,7 +12,10 @@
 #include "slic3r/GUI/Gizmos/GLGizmoBase.hpp"
 #include <string>
 #include <wx/string.h>
+#include <atomic>
 #include <cstddef>
+#include <cstdint>
+#include <memory>
 #include <vector>
 #include <mutex>
 #include <map>
@@ -24,6 +27,7 @@ class GLGizmoFdmSupports : public GLGizmoPainterBase
 {
 public:
     GLGizmoFdmSupports(GLCanvas3D& parent, const std::string& icon_filename, unsigned int sprite_id);
+    ~GLGizmoFdmSupports() override;
 
     void render_painter_gizmo() override;
 
@@ -65,6 +69,12 @@ private:
     PainterGizmoType get_painter_type() const override;
 
     void select_facets_by_angle(float threshold, bool block);
+    void auto_generate();
+    void cancel_autopaint();
+    void apply_autopaint_result(uint64_t request_id,
+                                ObjectID target_object_id,
+                                std::vector<TriangleSelector::TriangleSplittingData> serialized_selectors,
+                                const std::string &error_message);
     // BBS
     int get_selection_support_threshold_angle();
 
@@ -105,6 +115,14 @@ private:
     std::vector<std::pair<wxString, wxString>> m_shortcuts_planar_fill; // ORCA
     // Contains all shortcuts in the format of {shortcut, description}, e.g. {alt + _L("Left mouse button"), _L("Part_selection")}
     std::vector<std::pair<wxString, wxString>> m_shortcuts_gap_fill;
+
+    // Automatic support painting state (ported from PrusaSlicer 2.9.8 SupportSpotsGenerator)
+    bool                                m_waiting_for_autopaint = false;
+    uint64_t                            m_autopaint_request_id  = 0;
+    std::shared_ptr<std::atomic<bool>>  m_alive                 = std::make_shared<std::atomic<bool>>(true);
+    std::shared_ptr<Print>              m_autopaint_print;
+    boost::thread                       m_autopaint_thread;
+    std::mutex                          m_autopaint_mutex;
 };
 
 

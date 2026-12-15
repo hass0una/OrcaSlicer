@@ -37,6 +37,10 @@
 #include "libslic3r/Point.hpp"
 #include "libslic3r/TriangleMesh.hpp"
 #include "libslic3r/TriangleSelector.hpp"
+#include "libslic3r/TriangleSelectorWrapper.hpp"
+#include "libslic3r/Support/SupportSpotsGenerator.hpp"
+#include "slic3r/GUI/MsgDialog.hpp"
+#include "slic3r/GUI/PartPlate.hpp"
 #include "slic3r/GUI/Event.hpp"
 #include <wx/busycursor.h>
 #include <memory>
@@ -68,10 +72,17 @@ GLGizmoFdmSupports::GLGizmoFdmSupports(GLCanvas3D& parent, const std::string& ic
     m_cursor_type = TriangleSelector::CursorType::CIRCLE;
 }
 
+GLGizmoFdmSupports::~GLGizmoFdmSupports()
+{
+    m_alive->store(false);
+    cancel_autopaint();
+}
+
 void GLGizmoFdmSupports::on_shutdown()
 {
     //BBS
     //wait the thread
+    cancel_autopaint();
     if (m_thread.joinable()) {
         Print *print = m_print_instance.print_object->print();
         if (print) {
@@ -107,6 +118,7 @@ void GLGizmoFdmSupports::on_opening()
 
     m_volume_ready = false;
     m_volume_valid = false;
+    cancel_autopaint();
 }
 
 std::string GLGizmoFdmSupports::on_get_name() const
@@ -129,6 +141,9 @@ bool GLGizmoFdmSupports::on_init()
     m_desc["smart_fill_angle"]   = _L("Smart fill angle");
     m_desc["planar_fill_offset"] = _L("Plane offset");
     m_desc["gap_area"]           = _L("Gap area");
+    m_desc["autopaint"]          = _L("Automatic painting");
+    m_desc["painting"]           = _L("Painting...");
+    m_desc["cancel"]             = _L("Cancel");
 
 
     const wxString ctrl  = GUI::shortkey_ctrl_prefix();
@@ -461,11 +476,32 @@ void GLGizmoFdmSupports::on_render_input_window(float x, float y, float bottom_l
 
     ImGui::Separator();
 
+    if (m_waiting_for_autopaint) {
+        ImGui::AlignTextToFramePadding();
+        m_imgui->text(m_desc.at("painting"));
+        ImGui::SameLine();
+        if (m_imgui->button(m_desc.at("cancel"))) {
+            cancel_autopaint();
+            m_parent.set_as_dirty();
+        }
+    } else {
+        if (m_imgui->button(m_desc.at("autopaint"))) {
+            auto_generate();
+        }
+        if (ImGui::IsItemHovered()) {
+            m_imgui->tooltip(_L("Automatically analyzes overhangs and print stability to paint editable support enforcers onto the model."),
+                             max_tooltip_width);
+        }
+    }
+
+    ImGui::Separator();
+
     render_tooltip_button(x, y);
 
     ImGui::SameLine();
     m_imgui->disabled_begin(m_c->selection_info()->model_object()->is_fdm_support_painted() == false);
     if (m_imgui->button(m_desc.at("remove_all"))) {
+        cancel_autopaint();
         Plater::TakeSnapshot snapshot(wxGetApp().plater(), "Reset selection", UndoRedo::SnapshotType::GizmoAction);
         ModelObject *        mo  = m_c->selection_info()->model_object();
         int                  idx = -1;
@@ -622,6 +658,7 @@ void GLGizmoFdmSupports::update_from_model_object(bool first_update)
 
     const ModelObject* mo = m_c->selection_info()->model_object();
     m_triangle_selectors.clear();
+    cancel_autopaint();
     //BBS: add timestamp logic
     m_volume_timestamps.clear();
 
@@ -924,6 +961,224 @@ void GLGizmoFdmSupports::generate_support_volume()
     lck.unlock();
 
     BOOST_LOG_TRIVIAL(info) << __FUNCTION__ << ",finished finalize_geometry";
+}
+
+
+void GLGizmoFdmSupports::cancel_autopaint()
+{
+    ++m_autopaint_request_id;
+    m_waiting_for_autopaint = false;
+
+    std::shared_ptr<Print> print_to_cancel;
+    {
+        std::lock_guard<std::mutex> lock(m_autopaint_mutex);
+        print_to_cancel = m_autopaint_print;
+    }
+    if (print_to_cancel) {
+        print_to_cancel->cancel();
+    }
+    if (m_autopaint_thread.joinable()) {
+        m_autopaint_thread.join();
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_autopaint_mutex);
+        m_autopaint_print.reset();
+    }
+}
+
+void GLGizmoFdmSupports::auto_generate()
+{
+    ModelObject *mo = m_c->selection_info() ? m_c->selection_info()->model_object() : nullptr;
+    if (!mo)
+        return;
+
+    bool printable = std::any_of(mo->instances.begin(), mo->instances.end(),
+                                 [](const ModelInstance *p) { return p->is_printable(); });
+    if (!printable) {
+        MessageDialog dlg(wxGetApp().plater(), _L("Automatic painting requires printable object."), _L("Warning"), wxOK);
+        dlg.ShowModal();
+        return;
+    }
+
+    if (mo->is_fdm_support_painted()) {
+        MessageDialog dlg(wxGetApp().plater(),
+                          _L("Automatic painting will erase all currently painted areas.\n\nAre you sure you want to do it?"),
+                          _L("Warning"), wxICON_WARNING | wxYES | wxNO);
+        if (dlg.ShowModal() != wxID_YES)
+            return;
+    }
+
+    cancel_autopaint();
+
+    // Build a full config snapshot including current plate overrides on the UI thread.
+    DynamicPrintConfig full_config = wxGetApp().preset_bundle->full_config();
+    if (Plater *plater = wxGetApp().plater()) {
+        if (PartPlate *curr_plate = plater->get_partplate_list().get_curr_plate()) {
+            if (DynamicPrintConfig *plate_cfg = curr_plate->config())
+                full_config.apply(*plate_cfg, true);
+        }
+    }
+
+    // Clone only the selected ModelObject (and its active printable instance) into an isolated Model
+    // so automatic support spot detection runs safely without disturbing multi-plate slicing state.
+    auto         temp_model = std::make_shared<Model>();
+    ModelObject *cloned_mo  = temp_model->add_object(*mo);
+
+    int active_inst_idx = m_c->selection_info()->get_active_instance();
+    if (active_inst_idx < 0 || active_inst_idx >= int(cloned_mo->instances.size()) || !cloned_mo->instances[active_inst_idx]->is_printable()) {
+        active_inst_idx = -1;
+        for (int i = 0; i < int(cloned_mo->instances.size()); ++i) {
+            if (cloned_mo->instances[i]->is_printable()) {
+                active_inst_idx = i;
+                break;
+            }
+        }
+    }
+    if (active_inst_idx < 0)
+        return;
+
+    for (int i = int(cloned_mo->instances.size()) - 1; i >= 0; --i) {
+        if (i != active_inst_idx)
+            cloned_mo->delete_instance(size_t(i));
+    }
+    if (!cloned_mo->instances.empty()) {
+        cloned_mo->instances.front()->set_offset(X, 0.0);
+        cloned_mo->instances.front()->set_offset(Y, 0.0);
+        cloned_mo->instances.front()->printable          = true;
+        cloned_mo->instances.front()->print_volume_state = ModelInstancePVS_Inside;
+    }
+    for (ModelVolume *mv : cloned_mo->volumes) {
+        if (mv->is_model_part())
+            mv->supported_facets.reset();
+    }
+
+    const uint64_t                     request_id       = ++m_autopaint_request_id;
+    const ObjectID                     target_object_id = mo->id();
+    auto                               local_print      = std::make_shared<Print>();
+    std::shared_ptr<std::atomic<bool>> alive_flag       = m_alive;
+
+    {
+        std::lock_guard<std::mutex> lock(m_autopaint_mutex);
+        m_autopaint_print = local_print;
+    }
+
+    m_waiting_for_autopaint = true;
+    m_parent.set_as_dirty();
+
+    m_autopaint_thread = create_thread([this, alive_flag, request_id, target_object_id, temp_model, local_print,
+                                        full_config = std::move(full_config)]() mutable {
+        std::vector<TriangleSelector::TriangleSplittingData> serialized_selectors;
+        std::string                                          error_message;
+        bool                                                 canceled = false;
+
+        try {
+            local_print->apply(*temp_model, std::move(full_config));
+            if (!local_print->objects().empty()) {
+                PrintObject *po = local_print->get_object(0);
+                po->generate_support_spots();
+
+                if (po->shared_regions() != nullptr && po->shared_regions()->generated_support_points.has_value()) {
+                    const auto &generated      = *po->shared_regions()->generated_support_points;
+                    const auto &support_points = generated.support_points;
+                    const auto &obj_transform  = generated.object_transform;
+
+                    for (ModelVolume *model_volume : po->model_object()->volumes) {
+                        if (!model_volume->is_model_part())
+                            continue;
+                        if (local_print->canceled())
+                            throw CanceledException();
+
+                        Transform3d             mesh_transformation = obj_transform * model_volume->get_matrix();
+                        Transform3d             inv_transform       = mesh_transformation.inverse();
+                        TriangleSelectorWrapper wrapper{model_volume->mesh(), mesh_transformation};
+
+                        for (const SupportSpotsGenerator::SupportPoint &support_point : support_points) {
+                            Vec3f point  = Vec3f(inv_transform.cast<float>() * support_point.position);
+                            Vec3f origin = Vec3f(inv_transform.cast<float>() *
+                                                 Vec3f(support_point.position.x(), support_point.position.y(), 0.0f));
+                            wrapper.enforce_spot(point, origin, support_point.spot_radius);
+                        }
+                        serialized_selectors.emplace_back(wrapper.selector.serialize());
+                    }
+                }
+            }
+        } catch (const CanceledException &) {
+            canceled = true;
+        } catch (const std::exception &ex) {
+            error_message = ex.what();
+            BOOST_LOG_TRIVIAL(error) << "Automatic support painting failed: " << error_message;
+        } catch (...) {
+            error_message = "Unknown error during automatic support painting.";
+            BOOST_LOG_TRIVIAL(error) << error_message;
+        }
+
+        if (canceled || !alive_flag->load())
+            return;
+
+        wxGetApp().CallAfter([this, alive_flag, request_id, target_object_id,
+                              serialized_selectors = std::move(serialized_selectors),
+                              error_message        = std::move(error_message)]() mutable {
+            if (!alive_flag->load())
+                return;
+            apply_autopaint_result(request_id, target_object_id, std::move(serialized_selectors), error_message);
+        });
+    });
+}
+
+void GLGizmoFdmSupports::apply_autopaint_result(uint64_t request_id,
+                                                ObjectID target_object_id,
+                                                std::vector<TriangleSelector::TriangleSplittingData> serialized_selectors,
+                                                const std::string &error_message)
+{
+    if (request_id != m_autopaint_request_id || !m_waiting_for_autopaint)
+        return;
+
+    m_waiting_for_autopaint = false;
+
+    if (m_autopaint_thread.joinable())
+        m_autopaint_thread.join();
+    {
+        std::lock_guard<std::mutex> lock(m_autopaint_mutex);
+        m_autopaint_print.reset();
+    }
+
+    if (get_state() != On || !m_c->selection_info())
+        return;
+
+    ModelObject *mo = m_c->selection_info()->model_object();
+    if (!mo || mo->id() != target_object_id)
+        return;
+
+    if (!error_message.empty()) {
+        MessageDialog dlg(wxGetApp().plater(),
+                          format_wxstr(_L("Automatic painting failed.\n%1%"), from_u8(error_message)),
+                          _L("Warning"), wxOK);
+        dlg.ShowModal();
+        m_parent.set_as_dirty();
+        m_parent.post_event(SimpleEvent(wxEVT_PAINT));
+        return;
+    }
+
+    Plater::TakeSnapshot snapshot(wxGetApp().plater(), "Automatic painting support points", UndoRedo::SnapshotType::GizmoAction);
+
+    int mesh_id = -1;
+    for (ModelVolume *mv : mo->volumes) {
+        if (!mv->is_model_part())
+            continue;
+        ++mesh_id;
+        if (mesh_id < int(m_triangle_selectors.size())) {
+            if (mesh_id < int(serialized_selectors.size())) {
+                m_triangle_selectors[mesh_id]->deserialize(serialized_selectors[mesh_id], true, EnforcerBlockerType::BLOCKER);
+            } else {
+                m_triangle_selectors[mesh_id]->reset();
+            }
+            m_triangle_selectors[mesh_id]->request_update_render_data(true);
+        }
+    }
+
+    update_model_object();
+    m_parent.set_as_dirty();
+    m_parent.post_event(SimpleEvent(wxEVT_PAINT));
 }
 
 } // namespace Slic3r::GUI
